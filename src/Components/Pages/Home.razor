@@ -30,11 +30,8 @@
         else
         {
             var latest = videos[0];
-            <div class="video">
-                <iframe src="@latest.EmbedUrl" title="@latest.Title" referrerpolicy="strict-origin-when-cross-origin"
-                        allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" allowfullscreen></iframe>
-            </div>
-            <p class="card-title">@latest.Title</p>
+            <a class="video" href="@latest.Url" target="_blank" rel="noopener"><img src="@latest.ThumbnailUrl" alt="" /></a>
+            <p class="card-title"><a href="@latest.Url" target="_blank" rel="noopener">@latest.Title</a></p>
             <p class="meta">Subido el @latest.Date</p>
         }
     </div>
@@ -120,7 +117,7 @@
 
 @code {
     private List<Mod>? mods;
-    // The main channel's newest 4: the first one is played on the page, the rest are linked.
+    // The main channel's newest 4: the first one is featured, the rest are listed below.
     private List<Video>? videos;
 
     protected override async Task OnInitializedAsync()
