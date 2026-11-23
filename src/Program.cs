@@ -106,9 +106,9 @@ app.MapGet("/mods/{id:guid}/images/{name}", async (Guid id, string name, ClaimsP
 // The channel's YouTube avatar from YouTubeSync's memory. A day in the browser cache: YouTubeSync refreshes it daily too.
 app.MapGet("/channels/{id:int}/avatar", (int id, YouTubeSync sync, HttpContext context) =>
 {
-    if (sync.GetAvatar(id) is not { } avatar) return Results.NotFound();
+    if (sync.GetProfile(id) is not { Avatar: { } image, AvatarType: { } type }) return Results.NotFound();
     context.Response.Headers.CacheControl = "public, max-age=86400";
-    return Results.File(avatar.Image, avatar.ContentType);
+    return Results.File(image, type);
 });
 app.MapPost("/admin/logout", async (HttpContext context, IAntiforgery antiforgery) =>
 {

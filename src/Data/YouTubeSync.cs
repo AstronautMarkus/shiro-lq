@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using shiro_lq.Models;
@@ -9,26 +10,27 @@ namespace shiro_lq.Data;
 // Copies every channel's public videos from its YouTube RSS feed (public, no API key) into the videos table:
 // when the app starts, every 15 minutes after that, and when the panel asks.
 // The feed only has the latest 15 videos: the site keeps every one it has seen, but older ones never come in.
-// It also keeps each channel's avatar, so the site shows the real one without visitors loading anything from YouTube.
+// It also keeps each channel's avatar and stats (Profile), so the site shows them without visitors loading anything from YouTube.
 public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogger<YouTubeSync> log) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
-    private static readonly HttpClient Http = new();
+    // Spanish: the stats come as YouTube writes them ("46.8 M de suscriptores"), in whatever language it is asked for.
+    private static readonly HttpClient Http = new() { DefaultRequestHeaders = { AcceptLanguage = { new("es-419") } } };
     private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom", Yt = "http://www.youtube.com/xml/schemas/2015";
 
     // One channel at a time: the timer and the panel's button would otherwise rewrite the same rows at once.
     private readonly SemaphoreSlim gate = new(1, 1);
     // Channel link -> channel id (UC...). An @handle link needs the channel's page (~2.5 MB) to find it: once per link while the app runs.
     private readonly Dictionary<string, string> ids = [];
-    // Channel id -> its avatar, served by /channels/{id}/avatar. In memory only: the first sync after a restart fetches it again.
-    private readonly ConcurrentDictionary<int, Avatar> avatars = new();
+    // Channel id -> its profile. In memory only: the first sync after a restart fetches it again.
+    private readonly ConcurrentDictionary<int, Profile> profiles = new();
 
-    // Image is null when fetching it failed and there was none before. RefreshAt is when the next sync fetches it again.
-    private sealed record Avatar(string ChannelUrl, byte[]? Image, string? ContentType, DateTime RefreshAt);
+    // What the site shows from a channel's YouTube page. Avatar (served by /channels/{id}/avatar) is null until fetching it works;
+    // Stats is null when YouTube changed the page's shape. RefreshAt is when the next sync fetches the page again.
+    public sealed record Profile(string ChannelUrl, byte[]? Avatar, string? AvatarType, string? Stats, DateTime RefreshAt);
 
-    // Null until a sync got it (the site then shows its own picture).
-    public (byte[] Image, string ContentType)? GetAvatar(int channelId) =>
-        avatars.GetValueOrDefault(channelId) is { Image: { } image, ContentType: { } type } ? (image, type) : null;
+    // Null until a sync got it.
+    public Profile? GetProfile(int channelId) => profiles.GetValueOrDefault(channelId);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -79,15 +81,15 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
     private async Task<List<Video>> FetchAsync(Channel channel, CancellationToken cancellationToken)
     {
         var id = channel.YouTubeId ?? ids.GetValueOrDefault(channel.Url);
-        var avatar = avatars.GetValueOrDefault(channel.Id);
-        // The channel's page has the id of an @handle link and the avatar: fetched only when one of them is missing or due.
-        if (id is null || avatar is null || avatar.ChannelUrl != channel.Url || avatar.RefreshAt < DateTime.UtcNow)
+        var profile = profiles.GetValueOrDefault(channel.Id);
+        // The channel's page has the id of an @handle link and the profile: fetched only when one of them is missing or due.
+        if (id is null || profile is null || profile.ChannelUrl != channel.Url || profile.RefreshAt < DateTime.UtcNow)
         {
             var page = await Http.GetStringAsync(channel.Url, cancellationToken);
             id ??= ids[channel.Url] = CanonicalRegex().Match(page) is { Success: true } match
                 ? match.Groups[1].Value
                 : throw new InvalidOperationException($"No YouTube channel at {channel.Url}");
-            avatars[channel.Id] = await FetchAvatarAsync(channel, page, avatar, cancellationToken);
+            profiles[channel.Id] = await FetchProfileAsync(channel, page, profile, cancellationToken);
         }
 
         using var response = await Http.GetAsync($"https://www.youtube.com/feeds/videos.xml?channel_id={id}", cancellationToken);
@@ -104,10 +106,12 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
         }).ToList();
     }
 
-    // Never throws: a missing avatar must not stop the videos. A success waits a day for the next fetch; a failure keeps
-    // the avatar it had (same link only) and tries again in an hour, so a broken page isn't downloaded every 15 minutes.
-    private async Task<Avatar> FetchAvatarAsync(Channel channel, string page, Avatar? old, CancellationToken cancellationToken)
+    // Never throws: a missing profile must not stop the videos. A success waits a day for the next fetch; a failed avatar keeps
+    // what it had (same link only) and tries again in an hour, so a broken page isn't downloaded every 15 minutes.
+    private async Task<Profile> FetchProfileAsync(Channel channel, string page, Profile? old, CancellationToken cancellationToken)
     {
+        var kept = old?.ChannelUrl == channel.Url ? old : null;
+        var stats = ReadStats(channel, page) ?? kept?.Stats;
         try
         {
             var url = AvatarRegex().Match(page) is { Success: true } match
@@ -119,13 +123,33 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
             // No SVG: it's served inline from this site, and an SVG can carry scripts.
             var type = response.Content.Headers.ContentType?.MediaType;
             if (type is not ("image/jpeg" or "image/png" or "image/webp")) throw new InvalidOperationException($"The avatar is {type}");
-            return new(channel.Url, await response.Content.ReadAsByteArrayAsync(cancellationToken), type, DateTime.UtcNow.AddDays(1));
+            return new(channel.Url, await response.Content.ReadAsByteArrayAsync(cancellationToken), type, stats, DateTime.UtcNow.AddDays(1));
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
             log.LogWarning(e, "Fetching the avatar of channel {Id} ({Url}) failed", channel.Id, channel.Url);
-            var kept = old?.ChannelUrl == channel.Url ? old : null;
-            return new(channel.Url, kept?.Image, kept?.ContentType, DateTime.UtcNow.AddHours(1));
+            return new(channel.Url, kept?.Avatar, kept?.AvatarType, stats, DateTime.UtcNow.AddHours(1));
+        }
+    }
+
+    // The line under the name on the channel's page: "@handle · 46.8 M de suscriptores · 1.7 K videos" (YouTube leaves out
+    // what the channel hides). Read from the page's ytInitialData JSON; null (logged) when YouTube changed its shape.
+    private string? ReadStats(Channel channel, string page)
+    {
+        try
+        {
+            const string start = "var ytInitialData = ";
+            var from = page.IndexOf(start, StringComparison.Ordinal);
+            if (from < 0) throw new InvalidOperationException("No ytInitialData on the channel's page");
+            from += start.Length;
+            var data = JsonNode.Parse(page[from..page.IndexOf(";</script>", from, StringComparison.Ordinal)])!;
+            var rows = data["header"]!["pageHeaderRenderer"]!["content"]!["pageHeaderViewModel"]!["metadata"]!["contentMetadataViewModel"]!["metadataRows"]!.AsArray();
+            return string.Join(" · ", rows.SelectMany(row => row?["metadataParts"] as JsonArray ?? new JsonArray()).Select(part => (string)part!["text"]!["content"]!));
+        }
+        catch (Exception e)
+        {
+            log.LogWarning(e, "Reading the stats of channel {Id} ({Url}) failed", channel.Id, channel.Url);
+            return null;
         }
     }
 

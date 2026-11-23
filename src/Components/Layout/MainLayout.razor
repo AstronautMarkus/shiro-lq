@@ -41,7 +41,7 @@
                     <h2>Canal de Youtube</h2>
                     <div class="box-body">
                         @* The avatar from YouTube (cached by YouTubeSync); the site's own picture until the first sync gets it. *@
-                        <img class="pfp" src="@(Sync.GetAvatar(main.Id) is null ? "img/pfp.png" : $"channels/{main.Id}/avatar")" alt="Foto de perfil de @main.Name" width="96" height="96" />
+                        <img class="pfp" src="@(Sync.GetProfile(main.Id)?.Avatar is null ? "img/pfp.png" : $"channels/{main.Id}/avatar")" alt="Foto de perfil de @main.Name" width="96" height="96" />
                         <p class="display">Bienvenido al canal.</p>
                         <p class="accent">@main.Name</p>
                         @if (main.Description != "")

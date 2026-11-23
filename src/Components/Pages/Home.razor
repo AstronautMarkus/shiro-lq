@@ -3,6 +3,7 @@
 @inject ModStore Store
 @inject ChannelStore Channels
 @inject VideoStore Videos
+@inject YouTubeSync Sync
 
 <PageTitle>ShiroLQ - Inicio</PageTitle>
 
@@ -107,6 +108,64 @@
     </div>
 </section>
 
+@if (channels is null || channels.Count > 0)
+{
+    <section class="box">
+        <h2>Alianza de canales</h2>
+        <div class="box-body">
+            <div class="grid grid-2">
+                @if (channels is null)
+                {
+                    @* Streamed first: shown while the channels load. *@
+                    <span class="sr-only">Cargando canales...</span>
+                    @for (var i = 0; i < 2; i++)
+                    {
+                        <div class="mod-mini channel-mini" aria-hidden="true">
+                            <span class="pfp skeleton"></span>
+                            <div>
+                                <span class="skeleton skeleton-line skeleton-title"></span>
+                                <span class="skeleton skeleton-line" style="width: 70%"></span>
+                            </div>
+                            <span class="skeleton skeleton-btn"></span>
+                        </div>
+                    }
+                }
+                @foreach (var channel in channels ?? [])
+                {
+                    @* Avatar and stats come from YouTubeSync: missing until its first sync after a restart, or when YouTube fails. *@
+                    var profile = Sync.GetProfile(channel.Id);
+                    <div class="mod-mini channel-mini">
+                        @if (profile?.Avatar is null)
+                        {
+                            <span class="pfp" aria-hidden="true">&#9654;</span>
+                        }
+                        else
+                        {
+                            <img class="pfp" src="channels/@channel.Id/avatar" alt="" width="72" height="72" loading="lazy" />
+                        }
+                        <div>
+                            @if (channel.IsMain)
+                            {
+                                <p class="eyebrow">Canal principal</p>
+                            }
+                            <a class="card-title" href="videos?channel=@channel.Id">@channel.Name</a>
+                            @if (profile?.Stats is { } stats)
+                            {
+                                <p class="meta">@stats</p>
+                            }
+                            @if (channel.Description != "")
+                            {
+                                <p class="clamp">@channel.Description</p>
+                            }
+                        </div>
+                        <a class="btn btn-block" href="@channel.Url" target="_blank" rel="noopener">&#9654; Ver en YouTube</a>
+                    </div>
+                }
+            </div>
+        </div>
+    </section>
+}
+
 <section class="box">
     <h2>Disclaimer</h2>
     <div class="box-body">
@@ -117,12 +176,15 @@
 
 @code {
     private List<Mod>? mods;
+    // Every channel, the main one first.
+    private List<Channel>? channels;
     // The main channel's newest 4: the first one is featured, the rest are listed below.
     private List<Video>? videos;
 
     protected override async Task OnInitializedAsync()
     {
-        var main = await Channels.GetMainAsync();
+        channels = await Channels.GetAllAsync();
+        var main = channels.FirstOrDefault(c => c.IsMain);
         videos = main is null ? [] : await Videos.GetLatestAsync(main.Id, 4);
         mods = await Store.GetAllAsync(includePrivate: false);
     }
