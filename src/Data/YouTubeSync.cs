@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -8,6 +9,7 @@ namespace shiro_lq.Data;
 // Copies every channel's public videos from its YouTube RSS feed (public, no API key) into the videos table:
 // when the app starts, every 15 minutes after that, and when the panel asks.
 // The feed only has the latest 15 videos: the site keeps every one it has seen, but older ones never come in.
+// It also keeps each channel's avatar, so the site shows the real one without visitors loading anything from YouTube.
 public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogger<YouTubeSync> log) : BackgroundService
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
@@ -18,6 +20,15 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
     private readonly SemaphoreSlim gate = new(1, 1);
     // Channel link -> channel id (UC...). An @handle link needs the channel's page (~2.5 MB) to find it: once per link while the app runs.
     private readonly Dictionary<string, string> ids = [];
+    // Channel id -> its avatar, served by /channels/{id}/avatar. In memory only: the first sync after a restart fetches it again.
+    private readonly ConcurrentDictionary<int, Avatar> avatars = new();
+
+    // Image is null when fetching it failed and there was none before. RefreshAt is when the next sync fetches it again.
+    private sealed record Avatar(string ChannelUrl, byte[]? Image, string? ContentType, DateTime RefreshAt);
+
+    // Null until a sync got it (the site then shows its own picture).
+    public (byte[] Image, string ContentType)? GetAvatar(int channelId) =>
+        avatars.GetValueOrDefault(channelId) is { Image: { } image, ContentType: { } type } ? (image, type) : null;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -67,12 +78,16 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
 
     private async Task<List<Video>> FetchAsync(Channel channel, CancellationToken cancellationToken)
     {
-        if ((channel.YouTubeId ?? ids.GetValueOrDefault(channel.Url)) is not { } id)
+        var id = channel.YouTubeId ?? ids.GetValueOrDefault(channel.Url);
+        var avatar = avatars.GetValueOrDefault(channel.Id);
+        // The channel's page has the id of an @handle link and the avatar: fetched only when one of them is missing or due.
+        if (id is null || avatar is null || avatar.ChannelUrl != channel.Url || avatar.RefreshAt < DateTime.UtcNow)
         {
             var page = await Http.GetStringAsync(channel.Url, cancellationToken);
-            id = ids[channel.Url] = CanonicalRegex().Match(page) is { Success: true } match
+            id ??= ids[channel.Url] = CanonicalRegex().Match(page) is { Success: true } match
                 ? match.Groups[1].Value
                 : throw new InvalidOperationException($"No YouTube channel at {channel.Url}");
+            avatars[channel.Id] = await FetchAvatarAsync(channel, page, avatar, cancellationToken);
         }
 
         using var response = await Http.GetAsync($"https://www.youtube.com/feeds/videos.xml?channel_id={id}", cancellationToken);
@@ -88,6 +103,39 @@ public partial class YouTubeSync(ChannelStore channels, VideoStore videos, ILogg
             PublishedAt = ((DateTimeOffset)entry.Element(Atom + "published")!).UtcDateTime,
         }).ToList();
     }
+
+    // Never throws: a missing avatar must not stop the videos. A success waits a day for the next fetch; a failure keeps
+    // the avatar it had (same link only) and tries again in an hour, so a broken page isn't downloaded every 15 minutes.
+    private async Task<Avatar> FetchAvatarAsync(Channel channel, string page, Avatar? old, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var url = AvatarRegex().Match(page) is { Success: true } match
+                ? match.Groups[1].Value
+                : throw new InvalidOperationException("No avatar on the channel's page");
+            // The page links it at 900px; =s192 asks YouTube for 192px (shown at 96px, 2x for sharp screens).
+            using var response = await Http.GetAsync(SizeRegex().Replace(url, "=s192"), cancellationToken);
+            response.EnsureSuccessStatusCode();
+            // No SVG: it's served inline from this site, and an SVG can carry scripts.
+            var type = response.Content.Headers.ContentType?.MediaType;
+            if (type is not ("image/jpeg" or "image/png" or "image/webp")) throw new InvalidOperationException($"The avatar is {type}");
+            return new(channel.Url, await response.Content.ReadAsByteArrayAsync(cancellationToken), type, DateTime.UtcNow.AddDays(1));
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            log.LogWarning(e, "Fetching the avatar of channel {Id} ({Url}) failed", channel.Id, channel.Url);
+            var kept = old?.ChannelUrl == channel.Url ? old : null;
+            return new(channel.Url, kept?.Image, kept?.ContentType, DateTime.UtcNow.AddHours(1));
+        }
+    }
+
+    // <meta property="og:image" content="https://yt3.googleusercontent.com/...=s900-c-k-c0x00ffffff-no-rj">.
+    // Only YouTube's image hosts: the server downloads whatever this matches.
+    [GeneratedRegex(@"<meta property=""og:image"" content=""(https://yt3\.(?:googleusercontent|ggpht)\.com/[^""]+)""")]
+    private static partial Regex AvatarRegex();
+
+    [GeneratedRegex(@"=s\d+")]
+    private static partial Regex SizeRegex();
 
     // Every channel page says which channel it is: <link rel="canonical" href="https://www.youtube.com/channel/UC...">.
     [GeneratedRegex(@"<link rel=""canonical"" href=""https://www\.youtube\.com/channel/(UC[\w-]{22})""")]

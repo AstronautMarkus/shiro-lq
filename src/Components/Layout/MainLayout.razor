@@ -1,6 +1,7 @@
 ﻿@inherits LayoutComponentBase
 @inject ChannelStore Channels
 @inject VideoStore Videos
+@inject YouTubeSync Sync
 @inject ILogger<MainLayout> Log
 
 <div class="site">
@@ -34,19 +35,23 @@
         </main>
 
         <aside class="sidebar">
-            <section class="box">
-                <h2>Canal de Youtube</h2>
-                <div class="box-body">
-                    <img class="pfp" src="img/pfp.png" alt="Foto de perfil de Shiro LQ" width="96" height="96" />
-                    <p class="display">Bienvenido al canal.</p>
-                    <p class="accent">Videos Loquendo, parodias y más.</p>
-                    <p>¡Suscríbete para no perderte nada!</p>
-                    @if (main is not null)
-                    {
+            @if (main is not null)
+            {
+                <section class="box">
+                    <h2>Canal de Youtube</h2>
+                    <div class="box-body">
+                        @* The avatar from YouTube (cached by YouTubeSync); the site's own picture until the first sync gets it. *@
+                        <img class="pfp" src="@(Sync.GetAvatar(main.Id) is null ? "img/pfp.png" : $"channels/{main.Id}/avatar")" alt="Foto de perfil de @main.Name" width="96" height="96" />
+                        <p class="display">Bienvenido al canal.</p>
+                        <p class="accent">@main.Name</p>
+                        @if (main.Description != "")
+                        {
+                            <p>@main.Description</p>
+                        }
                         <a class="btn btn-block" href="@main.Url" target="_blank" rel="noopener">&#9654; Suscribirme al canal</a>
-                    }
-                </div>
-            </section>
+                    </div>
+                </section>
+            }
 
             <section class="box">
                 <h2>Explora el sitio</h2>
