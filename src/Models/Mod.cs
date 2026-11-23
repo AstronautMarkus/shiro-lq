@@ -15,6 +15,25 @@ public static class ModTypeExtensions
         ModType.Other => "Otro",
         _ => type.ToString(),
     };
+
+    // Spanish plural for the nav and the list page titles.
+    public static string PluralLabel(this ModType type) => type switch
+    {
+        ModType.Map => "Mapas",
+        ModType.Item => "Objetos",
+        ModType.Other => "Otros",
+        _ => type + "s",
+    };
+
+    // URL of the type's public list. A new type needs its own @page line in Downloads.razor.
+    public static string Slug(this ModType type) => type switch
+    {
+        ModType.Mod => "mods",
+        ModType.Skin => "skins",
+        ModType.Map => "maps",
+        ModType.Item => "items",
+        _ => "other",
+    };
 }
 
 public class Mod

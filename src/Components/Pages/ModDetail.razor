@@ -9,7 +9,7 @@
     <PageTitle>ShiroLQ - @mod.Name</PageTitle>
 
     <div class="page-head">
-        <p class="crumbs"><a href="">Inicio</a> / <a href="mods">Mods y descargas</a> / @mod.Name</p>
+        <p class="crumbs"><a href="">Inicio</a> / <a href="downloads">Descargas</a> / <a href="@mod.Type.Slug()">@mod.Type.PluralLabel()</a> / @mod.Name</p>
         <h1>@mod.Name</h1>
         <p class="eyebrow">@mod.Type.Label()@(mod.AuthorName is null ? "" : " · Publicado por " + mod.AuthorName)</p>
     </div>

@@ -1,7 +1,11 @@
 ﻿<nav class="nav">
     <NavLink href="" Match="NavLinkMatch.All">Inicio</NavLink>
     <NavLink href="videos">Videos</NavLink>
-    <NavLink href="mods">Mods y skins</NavLink>
+    @foreach (var type in Enum.GetValues<ModType>())
+    {
+        @* Match All: with the default prefix match, "mods" would light up on every /mods/{id} detail page. *@
+        <NavLink href="@type.Slug()" Match="NavLinkMatch.All">@type.PluralLabel()</NavLink>
+    }
     @if (YouTubeUrl is not null)
     {
         <a class="btn nav-yt" href="@YouTubeUrl" target="_blank" rel="noopener">&#9654; YouTube</a>
